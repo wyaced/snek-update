@@ -570,10 +570,13 @@ function update() {
         ctx.font = 'bold 32px Inter, system-ui, sans-serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillText('Game Over', canvas.width / 2, canvas.height / 2 - 20);
+        ctx.fillText('Game Over', canvas.width / 2, canvas.height / 2 - 30);
+        ctx.fillText(`Final Score: ${score}`, canvas.width / 2, canvas.height / 2 + 10);
         ctx.font = '18px Inter, system-ui, sans-serif';
         ctx.fillStyle = 'rgba(255,255,255,0.7)';
-        ctx.fillText('Press Space to play again', canvas.width / 2, canvas.height / 2 + 20);
+        ctx.fillText('Press space to restart', canvas.width / 2, canvas.height / 2 + 50);
+        ctx.shadowBlur = 0;
+        
         return;
     }
 
