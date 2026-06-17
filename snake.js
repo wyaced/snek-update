@@ -37,7 +37,7 @@ let floorFoods = [];
 // How cramped each floor is. Higher = more wall blocks = less room.
 // Floor index 1 (shown to the player as "Floor 2") is the tightest,
 // per design — it is NOT a straight line with floor number.
-const floorDensity = [0, 34, 22, 26];
+const floorDensity = [0, 20, 13, 16];
 
 // Tracks which floors have already had their maze generated.
 // Floors are generated lazily — the first time the snake steps onto
@@ -54,7 +54,7 @@ function buildSafeZone(headX, headY, dir) {
     const zone = new Set();
 
     // Clear a generous box around the snake's current position
-    const radius = 4;
+    const radius = 3;
     for (let dx = -radius; dx <= radius; dx++) {
         for (let dy = -radius; dy <= radius; dy++) {
             zone.add(`${headX + dx},${headY + dy}`);
@@ -64,7 +64,7 @@ function buildSafeZone(headX, headY, dir) {
     // Extend extra clearance further along the direction the snake
     // is currently facing, so it never walks into a wall the instant
     // it switches floors
-    const lookahead = 6;
+    const lookahead = 5;
     for (let i = 1; i <= lookahead; i++) {
         const x = headX + dir.x * i;
         const y = headY + dir.y * i;
@@ -82,21 +82,22 @@ function buildSafeZone(headX, headY, dir) {
 // 1xN or Nx1 "blocks" (matching the segmented look in-game) scattered
 // across the grid, rather than one predictable ring shape.
 //
-// Blocks require a 1-cell buffer from any existing wall cell before
-// they're allowed to be placed. Without this, blocks can land right
-// next to each other and fuse into one large solid mass with only a
-// single thin path around it — which passes the connectivity check
-// but plays like a single sealed wall instead of separate obstacles.
+// Blocks require a 2-cell buffer from any existing wall cell before
+// they're allowed to be placed. This keeps individual blocks visibly
+// separated as distinct, spread-out obstacles instead of bunching up
+// (which is what made things feel congested, especially in corners
+// where leftover space after the safe zone was tightest).
 function generateRandomWalls(blockCount, safeZone) {
     const walls = new Set();
     let placed = 0;
     let attempts = 0;
     const maxAttempts = blockCount * 150;
+    const buffer = 2;
 
-    // True if any of the 8 neighbors (or the cell itself) is already a wall
+    // True if any cell within `buffer` distance is already a wall
     function touchesExistingWall(x, y) {
-        for (let dx = -1; dx <= 1; dx++) {
-            for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -buffer; dx <= buffer; dx++) {
+            for (let dy = -buffer; dy <= buffer; dy++) {
                 if (walls.has(`${x + dx},${y + dy}`)) return true;
             }
         }
@@ -107,7 +108,7 @@ function generateRandomWalls(blockCount, safeZone) {
         attempts++;
 
         const horizontal = Math.random() < 0.5;
-        const length = 3 + Math.floor(Math.random() * 5); // blocks of 3-7 cells
+        const length = 2 + Math.floor(Math.random() * 4); // blocks of 2-5 cells
         const startX = Math.floor(Math.random() * gridSize);
         const startY = Math.floor(Math.random() * gridSize);
 
@@ -459,7 +460,11 @@ function spawnSpecialFood() {
     const randomChance = Math.random();
     if (randomChance < 0.15 && !gameOver) {
         const occupied = new Set(snake.map(part => `${part.x},${part.y}`));
-        occupied.add(`${food.x},${food.y}`);
+        const currentFood = floorFoods[currentFloor];
+        if (currentFood) {
+            occupied.add(`${currentFood.x},${currentFood.y}`);
+        }
+        const walls = floorWalls[currentFloor] || new Set();
         
         let position;
         let attempts = 0;
@@ -471,7 +476,7 @@ function spawnSpecialFood() {
             };
             attempts++;
             if (attempts > 500) return;
-        } while (occupied.has(`${position.x},${position.y}`));
+        } while (occupied.has(`${position.x},${position.y}`) || walls.has(`${position.x},${position.y}`));
         
         specialFood = position;
         specialFoodActive = true;
@@ -570,13 +575,10 @@ function update() {
         ctx.font = 'bold 32px Inter, system-ui, sans-serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillText('Game Over', canvas.width / 2, canvas.height / 2 - 30);
-        ctx.fillText(`Final Score: ${score}`, canvas.width / 2, canvas.height / 2 + 10);
+        ctx.fillText('Game Over', canvas.width / 2, canvas.height / 2 - 20);
         ctx.font = '18px Inter, system-ui, sans-serif';
         ctx.fillStyle = 'rgba(255,255,255,0.7)';
-        ctx.fillText('Press space to restart', canvas.width / 2, canvas.height / 2 + 50);
-        ctx.shadowBlur = 0;
-        
+        ctx.fillText('Press Space to play again', canvas.width / 2, canvas.height / 2 + 20);
         return;
     }
 
