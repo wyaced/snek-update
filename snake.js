@@ -34,53 +34,211 @@ let floorWalls = [];
 // floorFoods[floorIndex] = that floor's current food position { x, y }
 let floorFoods = [];
 
-// Builds the wall ring for one floor.
-// Floor 0 is fully open. Each floor after that has a tighter inset
-// ring of walls (with a few gaps so the snake is never fully sealed in),
-// leaving a smaller open rectangle to move around in.
-function buildFloorWalls(floorIndex) {
-    const walls = new Set();
+// How cramped each floor is. Higher = more wall blocks = less room.
+// Floor index 1 (shown to the player as "Floor 2") is the tightest,
+// per design — it is NOT a straight line with floor number.
+const floorDensity = [0, 34, 22, 26];
 
-    if (floorIndex === 0) {
-        return walls; // ground floor: no walls, full grid open
+// Tracks which floors have already had their maze generated.
+// Floors are generated lazily — the first time the snake steps onto
+// them — rather than all at once at game start, so the safe zone can
+// be built around wherever the snake actually is (and which way it's
+// facing) at that moment instead of a generic starting box.
+let floorGenerated = [];
+
+// Builds a safe zone around a given position, including extra room
+// in front of the snake based on its current facing direction.
+// This guarantees a fresh floor never drops a wall directly on the
+// snake's head or immediately in its path.
+function buildSafeZone(headX, headY, dir) {
+    const zone = new Set();
+
+    // Clear a generous box around the snake's current position
+    const radius = 4;
+    for (let dx = -radius; dx <= radius; dx++) {
+        for (let dy = -radius; dy <= radius; dy++) {
+            zone.add(`${headX + dx},${headY + dy}`);
+        }
     }
 
-    const inset = floorIndex * 2; // higher floors = tighter ring
-
-    for (let x = 0; x < gridSize; x++) {
-        for (let y = 0; y < gridSize; y++) {
-            const onRing =
-                x === inset || x === gridSize - 1 - inset ||
-                y === inset || y === gridSize - 1 - inset;
-            const inBounds =
-                x >= inset && x <= gridSize - 1 - inset &&
-                y >= inset && y <= gridSize - 1 - inset;
-
-            if (onRing && inBounds) {
-                walls.add(`${x},${y}`);
+    // Extend extra clearance further along the direction the snake
+    // is currently facing, so it never walks into a wall the instant
+    // it switches floors
+    const lookahead = 6;
+    for (let i = 1; i <= lookahead; i++) {
+        const x = headX + dir.x * i;
+        const y = headY + dir.y * i;
+        for (let dx = -1; dx <= 1; dx++) {
+            for (let dy = -1; dy <= 1; dy++) {
+                zone.add(`${x + dx},${y + dy}`);
             }
         }
     }
 
-    // Carve gaps in the middle of each side of the ring so there's
-    // always a way through
-    const gapSize = 3;
-    const mid = Math.floor(gridSize / 2);
-    for (let g = -gapSize; g <= gapSize; g++) {
-        walls.delete(`${mid + g},${inset}`);
-        walls.delete(`${mid + g},${gridSize - 1 - inset}`);
-        walls.delete(`${inset},${mid + g}`);
-        walls.delete(`${gridSize - 1 - inset},${mid + g}`);
+    return zone;
+}
+
+// Builds one random wall layout for a floor. Walls are made of short
+// 1xN or Nx1 "blocks" (matching the segmented look in-game) scattered
+// across the grid, rather than one predictable ring shape.
+//
+// Blocks require a 1-cell buffer from any existing wall cell before
+// they're allowed to be placed. Without this, blocks can land right
+// next to each other and fuse into one large solid mass with only a
+// single thin path around it — which passes the connectivity check
+// but plays like a single sealed wall instead of separate obstacles.
+function generateRandomWalls(blockCount, safeZone) {
+    const walls = new Set();
+    let placed = 0;
+    let attempts = 0;
+    const maxAttempts = blockCount * 150;
+
+    // True if any of the 8 neighbors (or the cell itself) is already a wall
+    function touchesExistingWall(x, y) {
+        for (let dx = -1; dx <= 1; dx++) {
+            for (let dy = -1; dy <= 1; dy++) {
+                if (walls.has(`${x + dx},${y + dy}`)) return true;
+            }
+        }
+        return false;
+    }
+
+    while (placed < blockCount && attempts < maxAttempts) {
+        attempts++;
+
+        const horizontal = Math.random() < 0.5;
+        const length = 3 + Math.floor(Math.random() * 5); // blocks of 3-7 cells
+        const startX = Math.floor(Math.random() * gridSize);
+        const startY = Math.floor(Math.random() * gridSize);
+
+        const cells = [];
+        let fits = true;
+
+        for (let i = 0; i < length; i++) {
+            const x = horizontal ? startX + i : startX;
+            const y = horizontal ? startY : startY + i;
+
+            if (x < 1 || x >= gridSize - 1 || y < 1 || y >= gridSize - 1) {
+                fits = false;
+                break;
+            }
+            const key = `${x},${y}`;
+            if (safeZone.has(key) || touchesExistingWall(x, y)) {
+                fits = false;
+                break;
+            }
+            cells.push(key);
+        }
+
+        if (fits) {
+            cells.forEach(key => walls.add(key));
+            placed++;
+        }
     }
 
     return walls;
 }
 
-function buildAllFloors() {
-    floorWalls = [];
-    for (let f = 0; f < totalFloors; f++) {
-        floorWalls.push(buildFloorWalls(f));
+// Flood-fills from a starting open cell to count how many open cells
+// are reachable. Used to make sure a random layout never seals off
+// part of the board into an unreachable pocket.
+function countReachableOpenCells(walls) {
+    let start = null;
+    for (let x = 0; x < gridSize && !start; x++) {
+        for (let y = 0; y < gridSize; y++) {
+            if (!walls.has(`${x},${y}`)) {
+                start = { x, y };
+                break;
+            }
+        }
     }
+    if (!start) return 0;
+
+    const visited = new Set([`${start.x},${start.y}`]);
+    const queue = [start];
+    const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+
+    while (queue.length) {
+        const cur = queue.pop();
+        for (const [dx, dy] of dirs) {
+            const nx = cur.x + dx;
+            const ny = cur.y + dy;
+            if (nx < 0 || nx >= gridSize || ny < 0 || ny >= gridSize) continue;
+            const key = `${nx},${ny}`;
+            if (walls.has(key) || visited.has(key)) continue;
+            visited.add(key);
+            queue.push({ x: nx, y: ny });
+        }
+    }
+
+    return visited.size;
+}
+
+// Builds the wall layout for one floor: keeps generating random
+// layouts until one leaves every open cell reachable from every
+// other open cell (no sealed-off pockets the snake could get stuck
+// behind, and no food could spawn somewhere unreachable). Because
+// generateRandomWalls() enforces a 1-cell buffer between blocks,
+// walls naturally stay as separate obstacles with open paths between
+// and around them, rather than fusing into one solid mass with a
+// single squeeze-through.
+//
+// headX/headY/dir describe where the snake is and which way it's
+// facing AT THE MOMENT this floor is generated, so the generator can
+// keep that exact area clear — this is what stops walls from ever
+// spawning right in front of the snake's face.
+function buildFloorWalls(floorIndex, headX, headY, dir) {
+    if (floorIndex === 0) {
+        return new Set(); // ground floor: always fully open
+    }
+
+    const blockCount = floorDensity[floorIndex] || 20;
+    const totalOpenTarget = (gridSize * gridSize);
+    const safeZone = buildSafeZone(headX, headY, dir);
+
+    let bestAttempt = new Set();
+    let bestReachable = -1;
+
+    for (let attempt = 0; attempt < 25; attempt++) {
+        const candidate = generateRandomWalls(blockCount, safeZone);
+        const reachable = countReachableOpenCells(candidate);
+        const openCells = totalOpenTarget - candidate.size;
+
+        // Fully connected if every open cell is reachable from the start
+        if (reachable === openCells) {
+            return candidate;
+        }
+        if (reachable > bestReachable) {
+            bestReachable = reachable;
+            bestAttempt = candidate;
+        }
+    }
+
+    // Fallback: if 25 attempts never produced a fully-connected layout
+    // (rare), use the best-connected one found
+    return bestAttempt;
+}
+
+// Resets floor state so every floor will be (re)generated the next
+// time the snake steps onto it. Called at game start and on restart.
+function resetFloors() {
+    floorWalls = [];
+    floorGenerated = [];
+    for (let f = 0; f < totalFloors; f++) {
+        floorWalls.push(new Set());
+        floorGenerated.push(false);
+    }
+}
+
+// Generates a floor's maze the first time the snake visits it, using
+// the snake's current head position and facing direction as the safe
+// zone. Does nothing if that floor was already generated this game.
+function ensureFloorGenerated(floorIndex) {
+    if (floorGenerated[floorIndex]) return;
+
+    const head = snake[0];
+    floorWalls[floorIndex] = buildFloorWalls(floorIndex, head.x, head.y, direction);
+    floorGenerated[floorIndex] = true;
 }
 
 
@@ -371,10 +529,13 @@ function placeFood(floorIndex = currentFloor) {
     }
 }
 
-// Makes sure every floor has food on it. Called once at game start.
-function stockAllFloors() {
-    for (let f = 0; f < totalFloors; f++) {
-        placeFood(f);
+// Makes sure a floor has its maze built and food placed on it.
+// Called once per floor, the first time the snake ever lands there.
+function ensureFloorReady(floorIndex) {
+    const alreadyGenerated = floorGenerated[floorIndex];
+    ensureFloorGenerated(floorIndex);
+    if (!alreadyGenerated) {
+        placeFood(floorIndex);
     }
 }
 
@@ -496,8 +657,8 @@ function restartGame() {
     specialFood = null;
     currentFloor = 0;
     if (specialFoodTimer) clearTimeout(specialFoodTimer);
-    buildAllFloors();
-    stockAllFloors();
+    resetFloors();
+    ensureFloorReady(currentFloor);
     drawBoard();
     drawSnake();
     drawFood();
@@ -515,14 +676,12 @@ function changeFloor(delta) {
         return; // already at the top or bottom floor
     }
 
-    // Moving floors is blocked if a wall occupies this exact spot
-    // on the destination floor — otherwise the snake would land
-    // directly inside a wall.
-    const destWalls = floorWalls[targetFloor];
-    const headKey = `${snake[0].x},${snake[0].y}`;
-    if (destWalls && destWalls.has(headKey)) {
-        return;
-    }
+    // Generate the destination floor now, if this is the first time
+    // we're visiting it. Because this happens at the exact moment of
+    // switching, the maze's safe zone is built around exactly where
+    // the snake is and which way it's facing right now — so a wall
+    // can never spawn on top of it or directly in its path.
+    ensureFloorReady(targetFloor);
 
     currentFloor = targetFloor;
 
@@ -592,10 +751,12 @@ function startGame(difficulty) {
     document.getElementById('mainMenu').style.display = 'none';
     document.getElementById('gameShell').style.display = 'block';
 
-    // 3. Build wall layouts for every floor, then place food on each one
+    // 3. Reset floor state, then generate only the floor we're
+    //    starting on. The rest generate lazily the first time the
+    //    snake actually steps onto them.
     currentFloor = 0;
-    buildAllFloors();
-    stockAllFloors();
+    resetFloors();
+    ensureFloorReady(currentFloor);
 
     // 4. Draw the initial board and begin the loop
     drawBoard();
